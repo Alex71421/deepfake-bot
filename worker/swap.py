@@ -44,12 +44,16 @@ async def run_facefusion(source: Path, target: Path, output: Path, face_selector
         "-t", str(target),
         "-o", str(output),
         "--processors", "face_swapper", "face_enhancer",
-        "--face-detector-score", "0.7",
+        "--face-detector-model", "retinaface",
+        "--face-detector-angles", "0", "90", "270",
+        "--face-detector-score", "0.25",
         "--execution-providers", "cuda",
         "--face-selector-mode", face_selector_mode,
         "--reference-face-distance", "0.5",
         "--output-video-quality", "70",
         "--output-audio-encoder", "aac",
+        "--face-mask-types", "box", "occlusion",
+        "--face-mask-blur", "0.35",
     ]
 
     process = await asyncio.create_subprocess_exec(
