@@ -48,7 +48,7 @@ async def process_job(bot: Bot, job: Job) -> None:
                                                             job.video_file_id)
         except (TelegramAPIError, TimeoutError) as e:
             await update_message_text(bot, job.chat_id, job.message_id,
-                                      "Не удалось скачать файлы. Попробуй ещё раз: /new")
+                                      "Не удалось скачать файлы. Попробуй ещё раз")
             logger.error("Не удалось скачать файлы : %s",  str(e))
             return
 
@@ -75,7 +75,7 @@ async def process_job(bot: Bot, job: Job) -> None:
         except (FileNotFoundError, RuntimeError) as e:
             logger.error("Процесс обработки видео завершился с ошибкой : %s",  str(e))
             await update_message_text(bot, job.chat_id, job.message_id,
-                                      "Не удалось обработать видео. Попробуй ещё раз: /new")
+                                      "Не удалось обработать видео. Попробуй ещё раз")
             return
 
         await update_message_text(bot, job.chat_id, job.message_id,"Отправляю видео в чат...")
