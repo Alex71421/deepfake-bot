@@ -24,7 +24,7 @@ async def process_queue(bot: Bot, queue: asyncio.Queue) -> None:
 
         try:
             await process_job(bot, job)
-        except Exception as e:
+        except Exception:
             logger.exception("Непредвиденная ошибка при обработке задания")
         finally:
             queue.task_done()
@@ -37,8 +37,11 @@ async def process_job(bot: Bot, job: Job) -> None:
 
     try:
         try:
-            message = await bot.send_message(job.chat_id, "Скачиваю файлы...")
-            job.message_id = message.message_id
+            if job.message_id is None:
+                new_message = await bot.send_message(job.chat_id, "Скачиваю файлы...")
+                job.message_id = new_message.message_id
+            else:
+                await update_message_text(bot, job.chat_id, job.message_id, "Скачиваю файлы...")
         except TelegramAPIError as e:
             logger.error("Не удалось отправить сообщение о загрузке файлов : %s", str(e))
             return

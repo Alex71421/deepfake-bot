@@ -1,5 +1,5 @@
 from asyncio import Queue
-from unittest.mock import MagicMock, AsyncMock
+from unittest.mock import MagicMock, AsyncMock, call
 
 import pytest
 from aiogram.exceptions import TelegramAPIError
@@ -93,10 +93,8 @@ async def test_cancel_handler_empty_state(fake_message, fake_state):
 def fake_callback() -> MagicMock:
     callback = MagicMock()
     callback.answer = AsyncMock()
-    new_message = MagicMock()
-    new_message.chat.id = 100
-    new_message.message_id = 200
-    callback.message.answer = AsyncMock(return_value=new_message)
+    callback.message.chat.id = 100
+    callback.message.answer = AsyncMock(side_effect=[MagicMock(message_id=150), MagicMock(message_id=200)])
     callback.message.delete = AsyncMock()
     return callback
 
@@ -111,14 +109,31 @@ async def test_confirm_handler_success(fake_callback, fake_state):
 
     fake_callback.answer.assert_awaited_once()
     fake_callback.message.delete.assert_awaited_once()
-    fake_callback.message.answer.assert_awaited_once_with("Задание добавлено в очередь. "
-                                                          "Позиция в очереди ожидания: 1",
-                                                          reply_markup=build_start_keyboard())
+    fake_callback.message.answer.assert_has_awaits([call("Задание добавлено в очередь.", reply_markup=build_start_keyboard()),
+                                                    call("Позиция в очереди ожидания: 1")])
 
     fake_state.clear.assert_awaited_once()
     assert queue.qsize() == 1
     assert queue.get_nowait() == Job(photo_file_id="photo123", video_file_id="video123", mode="many",
                                      chat_id=100, message_id=200)
+
+
+@pytest.mark.asyncio
+async def test_confirm_handler_second_message_send_fail(fake_callback, fake_state):
+    fake_state.get_data.return_value = {"photo_file_id": "photo123", "video_file_id": "video123",
+                                        "mode": "many"}
+    fake_callback.message.answer = AsyncMock(side_effect=[MagicMock(message_id=150),
+                                                          TelegramAPIError(method=MagicMock(), message="Error")])
+    queue = Queue()
+
+    await swap.confirm_handler(fake_callback, fake_state, queue)
+
+    fake_callback.answer.assert_awaited_once()
+    fake_callback.message.delete.assert_awaited_once()
+    fake_state.clear.assert_awaited_once()
+    assert queue.qsize() == 1
+    assert queue.get_nowait() == Job(photo_file_id="photo123", video_file_id="video123", mode="many",
+                                     chat_id=100, message_id=None)
 
 
 @pytest.mark.asyncio

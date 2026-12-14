@@ -28,7 +28,7 @@ class Job:
     video_file_id: str
     mode: str
     chat_id: int
-    message_id: int
+    message_id: int | None
 
 
 def create_job_dir() -> Path:

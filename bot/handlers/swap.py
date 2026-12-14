@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from aiogram import F, Router, Bot
+from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -91,12 +91,16 @@ async def confirm_handler(callback: CallbackQuery, state: FSMContext, queue: asy
 
     # queue.qsize() + 1 - чтобы избежать гонки сообщений, queue.put(job) вызывается после изменения сообщения
     try:
-        new_message = await callback.message.answer(f"Задание добавлено в очередь. "
-                                                    f"Позиция в очереди ожидания: {queue.qsize() + 1}",
-                                                    reply_markup=build_start_keyboard())
+        await callback.message.answer("Задание добавлено в очередь.",  reply_markup=build_start_keyboard())
     except TelegramAPIError as e:
         logger.error("Не удалось отправить сообщение о постановке в очередь : %s", str(e))
         return
+
+    try:
+        new_message = await callback.message.answer(f"Позиция в очереди ожидания: {queue.qsize() + 1}")
+    except TelegramAPIError as e:
+        logger.warning("Не удалось отправить сообщение о позиции в очереди : %s", str(e))
+        new_message = None
 
     try:
         await callback.message.delete()
@@ -106,8 +110,13 @@ async def confirm_handler(callback: CallbackQuery, state: FSMContext, queue: asy
     data = await state.get_data()
     await state.clear()
 
+    if new_message is not None:
+        job_message = new_message.message_id
+    else:
+        job_message = None
+
     job = Job(data["photo_file_id"], data["video_file_id"], data["mode"],
-              new_message.chat.id, new_message.message_id)
+              callback.message.chat.id, job_message)
 
     await queue.put(job)
 
