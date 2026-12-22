@@ -2,7 +2,7 @@ from unittest.mock import MagicMock, AsyncMock, call
 
 import pytest
 
-from bot import jobs
+from worker import jobs
 
 
 def test_create_job_dir(tmp_path, monkeypatch):

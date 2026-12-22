@@ -1,12 +1,26 @@
 import asyncio
+import logging
 import re
+from asyncio import CancelledError
 from pathlib import Path
-from unittest.mock import MagicMock, AsyncMock
+from unittest.mock import MagicMock, AsyncMock, call
 
 import pytest
+from redis import RedisError
 
+from shared.settings import REDIS_WORKER_ALIVE_KEY
 from worker import swap
+from worker.heartbeat import heartbeat
+from worker.settings import REDIS_HEARTBEAT_DEATH_INTERVAL, REDIS_HEARTBEAT_UPDATE_INTERVAL
 from worker.swap import parse_progress, get_output_name, run_facefusion
+
+
+@pytest.fixture
+def fake_redis() -> MagicMock:
+    redis = MagicMock()
+    redis.set = AsyncMock()
+    redis.delete = AsyncMock()
+    return redis
 
 
 @pytest.mark.parametrize(
@@ -123,3 +137,70 @@ async def test_normalize_video_fps_success(tmp_path, monkeypatch):
 
     await swap.normalize_video_fps(Path("input.mp4"), output)
     assert "fps=60" in mock_exec.call_args.args
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_normal(fake_redis, monkeypatch):
+    fake_asyncio_sleep = AsyncMock(side_effect=[None, CancelledError()])
+    monkeypatch.setattr(asyncio, "sleep", fake_asyncio_sleep)
+
+    with pytest.raises(CancelledError):
+        await heartbeat(fake_redis)
+
+    fake_redis.set.assert_has_awaits([
+        call(REDIS_WORKER_ALIVE_KEY, 1, ex=REDIS_HEARTBEAT_DEATH_INTERVAL),
+        call(REDIS_WORKER_ALIVE_KEY, 1, ex=REDIS_HEARTBEAT_DEATH_INTERVAL),
+        ])
+
+    fake_asyncio_sleep.assert_has_awaits([
+        call(REDIS_HEARTBEAT_UPDATE_INTERVAL),
+        call(REDIS_HEARTBEAT_UPDATE_INTERVAL),
+    ])
+
+    fake_redis.delete.assert_awaited_once_with(REDIS_WORKER_ALIVE_KEY)
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_redis_set_error(fake_redis, monkeypatch, caplog):
+    fake_asyncio_sleep = AsyncMock(side_effect=[None, CancelledError()])
+    monkeypatch.setattr(asyncio, "sleep", fake_asyncio_sleep)
+    fake_redis.set = AsyncMock(side_effect=RedisError())
+
+    with pytest.raises(CancelledError), caplog.at_level(logging.WARNING):
+        await heartbeat(fake_redis)
+
+    fake_redis.set.assert_has_awaits([
+        call(REDIS_WORKER_ALIVE_KEY, 1, ex=REDIS_HEARTBEAT_DEATH_INTERVAL),
+        call(REDIS_WORKER_ALIVE_KEY, 1, ex=REDIS_HEARTBEAT_DEATH_INTERVAL),
+    ])
+
+    fake_asyncio_sleep.assert_has_awaits([
+        call(REDIS_HEARTBEAT_UPDATE_INTERVAL),
+        call(REDIS_HEARTBEAT_UPDATE_INTERVAL),
+    ])
+
+    assert "Не удалось отправить пульс:" in caplog.text
+    fake_redis.delete.assert_awaited_once_with(REDIS_WORKER_ALIVE_KEY)
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_redis_delete_error(fake_redis, monkeypatch, caplog):
+    fake_asyncio_sleep = AsyncMock(side_effect=[None, CancelledError()])
+    monkeypatch.setattr(asyncio, "sleep", fake_asyncio_sleep)
+    fake_redis.delete = AsyncMock(side_effect=RedisError())
+
+    with pytest.raises(CancelledError), caplog.at_level(logging.WARNING):
+        await heartbeat(fake_redis)
+
+    fake_redis.set.assert_has_awaits([
+        call(REDIS_WORKER_ALIVE_KEY, 1, ex=REDIS_HEARTBEAT_DEATH_INTERVAL),
+        call(REDIS_WORKER_ALIVE_KEY, 1, ex=REDIS_HEARTBEAT_DEATH_INTERVAL),
+    ])
+
+    fake_asyncio_sleep.assert_has_awaits([
+        call(REDIS_HEARTBEAT_UPDATE_INTERVAL),
+        call(REDIS_HEARTBEAT_UPDATE_INTERVAL),
+    ])
+
+    assert f"REDIS не удалось удалить ключ {REDIS_WORKER_ALIVE_KEY}:" in caplog.text
+    fake_redis.delete.assert_awaited_once_with(REDIS_WORKER_ALIVE_KEY)

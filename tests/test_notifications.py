@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, AsyncMock
 import pytest
 from aiogram.exceptions import TelegramAPIError
 
-from bot.notifications import update_message_text
+from worker.notifications import update_message_text
 
 
 @pytest.mark.asyncio

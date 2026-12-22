@@ -1,4 +1,3 @@
-import asyncio
 import logging
 
 from aiogram import F, Router
@@ -6,29 +5,44 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
+from redis import RedisError
 
-from bot.jobs import Job
 from bot.keyboards import build_mode_keyboard, build_confirm_keyboard, MODE_LABELS, build_cancel_keyboard, \
     CONFIRM_LABELS, build_start_keyboard
 from bot.settings import MAX_VIDEO_DURATION, MAX_VIDEO_SIZE
 from bot.states import SwapForm
+from shared.redis_controller import RedisController
+from shared.redis_queue import RedisQueue
+from shared.job import Job
+from shared.settings import MAX_JOBS_COUNT_PER_USER
 
 router = Router()
 logger = logging.getLogger(__name__)
 
 
 @router.message(Command("new"))
-async def new_handler(message: Message, state: FSMContext) -> None:
+async def new_handler(message: Message, state: FSMContext, redis_controller: RedisController) -> None:
     """Начинает 1 этап создания дипфейка: ожидает приема фото"""
     await state.clear()
+
+    try:
+        if not await redis_controller.user_can_add_job(message.chat.id):
+            await message.answer(f"Превышен лимит добавления задач в очередь: {MAX_JOBS_COUNT_PER_USER}\n"
+                                 f"Попробуйте добавить задачу после обработки одной из предыдущих",
+                                 reply_markup=build_start_keyboard())
+            return
+    except RedisError as e:
+        logger.error("REDIS не смог узнать сколько активных задач у пользователя: %s", e)
+        return
+
     await state.set_state(SwapForm.waiting_face)
     await message.answer("Пришлите фото с лицом", reply_markup=build_cancel_keyboard())
 
 
 @router.message(F.text == CONFIRM_LABELS["create"])
-async def new_text_handler(message: Message, state: FSMContext) -> None:
+async def new_text_handler(message: Message, state: FSMContext, redis_controller: RedisController) -> None:
     """Начинает 1 этап создания дипфейка в ответ на текст, вызывает изначальный хендлер"""
-    await new_handler(message, state)
+    await new_handler(message, state, redis_controller)
 
 
 @router.message(SwapForm.waiting_face, F.photo)
@@ -85,40 +99,77 @@ async def wrong_mode_handler(message: Message) -> None:
 
 
 @router.callback_query(SwapForm.waiting_confirm, F.data.startswith("confirm:"))
-async def confirm_handler(callback: CallbackQuery, state: FSMContext, queue: asyncio.Queue) -> None:
+async def confirm_handler(callback: CallbackQuery, state: FSMContext, queue: RedisQueue,
+                          redis_controller: RedisController) -> None:
     """Получает подтверждение на создание замены лица или отказ"""
     await callback.answer()
 
-    # queue.qsize() + 1 - чтобы избежать гонки сообщений, queue.put(job) вызывается после изменения сообщения
-    try:
-        await callback.message.answer("Задание добавлено в очередь.",  reply_markup=build_start_keyboard())
-    except TelegramAPIError as e:
-        logger.error("Не удалось отправить сообщение о постановке в очередь : %s", str(e))
+    data = await state.get_data()
+    if not data:
         return
-
-    try:
-        new_message = await callback.message.answer(f"Позиция в очереди ожидания: {queue.qsize() + 1}")
-    except TelegramAPIError as e:
-        logger.warning("Не удалось отправить сообщение о позиции в очереди : %s", str(e))
-        new_message = None
+    await state.clear()
 
     try:
         await callback.message.delete()
     except TelegramAPIError as e:
         logger.warning("Не удалось удалить сообщение о подтверждении создания ролика : %s", str(e))
 
-    data = await state.get_data()
-    await state.clear()
+    try:
+        can_add = await redis_controller.increase_user_job_count(callback.message.chat.id)
+    except RedisError as e:
+        logger.error("REDIS не смог увеличить счетчик числа задач пользователя : %s", str(e))
+        return
 
-    if new_message is not None:
-        job_message = new_message.message_id
-    else:
-        job_message = None
+    try:
+        if not can_add:
+            await callback.message.answer(f"Превышен лимит добавления задач в очередь: {MAX_JOBS_COUNT_PER_USER}\n"
+                                          f"Попробуйте добавить задачу после обработки одной из предыдущих",
+                                          reply_markup=build_start_keyboard())
+            return
+    except TelegramAPIError as e:
+        logger.error("Не удалось отправить сообщение о превышении лимита постановки задач : %s", str(e))
+        return
 
-    job = Job(data["photo_file_id"], data["video_file_id"], data["mode"],
-              callback.message.chat.id, job_message)
+    enqueued = False
+    try:
+        # queue.size() + 1 - чтобы избежать гонки сообщений, queue.enqueue(job) вызывается после изменения сообщения
+        try:
+            await callback.message.answer("Задание добавлено в очередь.", reply_markup=build_start_keyboard())
+        except TelegramAPIError as e:
+            logger.error("Не удалось отправить сообщение о постановке в очередь : %s", str(e))
+            return
 
-    await queue.put(job)
+        try:
+            position = await queue.size() + 1
+            if await redis_controller.is_alive():
+                new_message = await callback.message.answer(f"Позиция в очереди ожидания: {position}")
+            else:
+                new_message = await callback.message.answer(f"Позиция в очереди ожидания: {position}.\n"
+                                                            f"Обработчик сейчас оффлайн и приступит к выполнению, "
+                                                            f"когда снова запустится.")
+        except (TelegramAPIError, RedisError) as e:
+            logger.warning("Не удалось отправить сообщение о позиции в очереди : %s", str(e))
+            new_message = None
+
+        if new_message is not None:
+            job_message = new_message.message_id
+        else:
+            job_message = None
+
+        job = Job(data["photo_file_id"], data["video_file_id"], data["mode"],
+                  callback.message.chat.id, job_message)
+
+        try:
+            await queue.enqueue(job)
+            enqueued = True
+        except RedisError as e:
+            logger.error("Не удалось добавить задачу в очередь : %s", str(e))
+    finally:
+        try:
+            if enqueued is False:
+                await redis_controller.decrease_user_job_count(callback.message.chat.id)
+        except RedisError as e:
+            logger.error("REDIS не смог уменьшить счетчик числа задач пользователя : %s", str(e))
 
 
 @router.message(SwapForm.waiting_confirm)

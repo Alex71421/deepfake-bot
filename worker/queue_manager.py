@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import shutil
 import time
@@ -6,28 +5,36 @@ import time
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError
 from aiogram.types import BufferedInputFile
+from redis import RedisError
 
-
-from bot.jobs import Job, create_job_dir, download_inputs, OUTPUT_FILENAME
-from bot.notifications import update_message_text
+from shared.redis_controller import RedisController
+from worker.settings import FILE_UPLOAD_TIMEOUT, UPDATE_PERCENT_TIME, OUTPUT_FILENAME
+from worker.jobs import create_job_dir, download_inputs
+from worker.notifications import update_message_text
 from worker.swap import run_facefusion
+from shared.redis_queue import RedisQueue
+from shared.job import Job
 
-FILE_UPLOAD_TIMEOUT = 10 * 60
-UPDATE_PERCENT_TIME = 3
+
 logger = logging.getLogger(__name__)
 
 
-async def process_queue(bot: Bot, queue: asyncio.Queue) -> None:
+async def process_queue(bot: Bot, queue: RedisQueue, redis_controller: RedisController) -> None:
     """Обрабатывает очередь и последовательное выполнение запросов"""
     while True:
-        job = await queue.get()
+        job = await queue.dequeue()
+        if job is None:
+            continue
 
         try:
             await process_job(bot, job)
         except Exception:
             logger.exception("Непредвиденная ошибка при обработке задания")
         finally:
-            queue.task_done()
+            try:
+                await redis_controller.decrease_user_job_count(job.chat_id)
+            except RedisError as e:
+                logger.error("REDIS не смог уменьшить счетчик числа задач пользователя : %s", str(e))
 
 
 async def process_job(bot: Bot, job: Job) -> None:
