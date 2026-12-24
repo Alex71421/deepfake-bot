@@ -8,13 +8,6 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 class Base(DeclarativeBase): pass
 
 
-class JobDBStatus(StrEnum):
-    QUEUED = 'queued'
-    RUNNING = 'running'
-    DONE = 'done'
-    FAILED = 'failed'
-
-
 class UserDB(Base):
     """Модель пользователя в PostgreSQL"""
     __tablename__ = 'users'
@@ -26,6 +19,13 @@ class UserDB(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     jobs: Mapped[list["JobDB"]] = relationship(back_populates="user")
+
+
+class JobDBStatus(StrEnum):
+    QUEUED = 'queued'
+    RUNNING = 'running'
+    DONE = 'done'
+    FAILED = 'failed'
 
 
 class JobDB(Base):
